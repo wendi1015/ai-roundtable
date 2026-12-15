@@ -34,6 +34,7 @@
     pendingSpaceDelTimer: null,
     modalSelectedProjects: [],
     spaceSelectedProjects: [],
+    lastExport: null,
   };
 
   const AGY_FAMILY_LABELS = {
@@ -188,6 +189,7 @@
   function showToast(msg, isError = false) {
     const text = String(msg || '');
     if (els.toastBar) {
+      els.toastBar.classList.remove('export-banner');
       els.toastBar.textContent = text;
       els.toastBar.classList.remove('hidden');
       if (isError) els.toastBar.classList.add('error');
@@ -195,13 +197,67 @@
       if (state.toastTimer) clearTimeout(state.toastTimer);
       state.toastTimer = setTimeout(() => {
         els.toastBar.classList.add('hidden');
-      }, isError ? 5000 : 2800);
+      }, isError ? 5000 : 3200);
     }
     if (isError) {
       try {
         if (typeof alert === 'function') alert(text);
       } catch {}
     }
+  }
+
+  async function copyTextRobust(text) {
+    const str = String(text || '');
+    if (!str) return false;
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(str);
+        return true;
+      }
+    } catch {}
+    try {
+      if (document && typeof document.createElement === 'function' && document.body) {
+        const ta = document.createElement('textarea');
+        ta.value = str;
+        ta.setAttribute('readonly', 'readonly');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        ta.style.left = '-9999px';
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = typeof document.execCommand === 'function' ? document.execCommand('copy') : false;
+        ta.remove();
+        return Boolean(ok);
+      }
+    } catch {}
+    return false;
+  }
+
+  function showExportToast(exportRes) {
+    if (!els.toastBar || !exportRes) return;
+    els.toastBar.classList.remove('hidden', 'error');
+    els.toastBar.classList.add('export-banner');
+    const projBtn =
+      exportRes.hasProjectDir && exportRes.target !== 'project'
+        ? `<button type="button" class="toast-action-btn" data-export-action="save-project">📌 另存到项目目录</button>`
+        : '';
+    els.toastBar.innerHTML = `
+      <div class="toast-export-info">
+        <span>✅ 已导出 Markdown：</span>
+        <code class="toast-path" title="${escapeHtml(exportRes.savedPath)}">${escapeHtml(exportRes.savedPath)}</code>
+      </div>
+      <div class="toast-export-actions">
+        <button type="button" class="toast-action-btn" data-export-action="reveal">📂 打开所在文件夹</button>
+        ${projBtn}
+        <button type="button" class="toast-action-btn" data-export-action="copy">📋 复制全文</button>
+        <button type="button" class="toast-close-btn" data-export-action="close" title="关闭">✕</button>
+      </div>
+    `;
+    if (state.toastTimer) clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(() => {
+      els.toastBar.classList.add('hidden');
+      els.toastBar.classList.remove('export-banner');
+    }, 15000);
   }
 
   function resetConfirmStates() {
@@ -912,22 +968,17 @@
     }
   }
 
-  function exportCurrentRoomMarkdown() {
-    const r = state.currentRoom;
-    if (!r || !r.messages.length) {
-      showToast('当前讨论群暂无可导出的消息。', true);
-      return;
-    }
+  function buildFallbackExportMarkdown(r) {
     const lines = [
       `# ${r.title}`,
-      ``,
+      '',
       `- **关联项目**: ${r.projectName || '未绑定'} ${r.cwd ? `(\`${r.cwd}\`)` : ''}`,
       `- **Antigravity conversation_id**: \`${r.antigravityConversationId || '无'}\``,
       `- **ChatGPT thread_id**: \`${r.chatgptThreadId || '无'}\``,
       `- **导出时间**: ${new Date().toLocaleString('zh-CN')}`,
-      ``,
-      `---`,
-      ``,
+      '',
+      '---',
+      '',
     ];
     for (const m of r.messages) {
       const icon =
@@ -948,11 +999,60 @@
       lines.push('---');
       lines.push('');
     }
-    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `${r.title.replace(/[\\/:*?"<>|]/g, '_')}_三方讨论纪要.md`;
-    a.click();
+    return lines.join('\n');
+  }
+
+  async function exportCurrentRoomMarkdown(target = 'downloads') {
+    const targetMode = target === 'project' ? 'project' : 'downloads';
+    const r = state.currentRoom;
+    if (!state.currentRoomId || !r || !Array.isArray(r.messages) || !r.messages.length) {
+      showToast('当前讨论群暂无可导出的消息。', true);
+      return null;
+    }
+    const origText = els.btnExport ? els.btnExport.textContent : '📥 导出 .md';
+    if (els.btnExport) {
+      els.btnExport.disabled = true;
+      els.btnExport.textContent = '⏳ 导出中...';
+    }
+    try {
+      const res = await apiFetch('/api/rooms/export', {
+        method: 'POST',
+        body: JSON.stringify({ roomId: state.currentRoomId, target: targetMode }),
+      });
+      if (!res || !res.ok) throw new Error((res && res.error) || '导出失败');
+      state.lastExport = { ...res, roomId: state.currentRoomId };
+      showExportToast(state.lastExport);
+      return state.lastExport;
+    } catch (err) {
+      // Fallback for non-sandboxed browser tabs if backend save fails
+      const isSidecarPane =
+        window.sidecar &&
+        typeof window.sidecar.fetch === 'function' &&
+        window.location.search.includes('token=');
+      if (!isSidecarPane && typeof Blob === 'function' && typeof URL !== 'undefined' && document?.body) {
+        try {
+          const md = buildFallbackExportMarkdown(r);
+          const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+          const objUrl = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = objUrl;
+          a.download = `${String(r.title || '三方讨论').replace(/[\\/:*?"<>|]/g, '_')}_三方讨论纪要.md`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(objUrl), 1500);
+          showToast('已触发浏览器下载 .md 文件');
+          return null;
+        } catch {}
+      }
+      showToast(`导出失败: ${err.message}`, true);
+      return null;
+    } finally {
+      if (els.btnExport) {
+        els.btnExport.disabled = false;
+        els.btnExport.textContent = origText || '📥 导出 .md';
+      }
+    }
   }
 
   // Event Listeners
@@ -1119,7 +1219,45 @@
   if (els.btnClear) els.btnClear.addEventListener('click', () => handleHeaderClearClick());
   if (els.btnDeleteRoom) els.btnDeleteRoom.addEventListener('click', () => handleHeaderDeleteClick());
   els.btnSynthesize.addEventListener('click', () => sendMessage('synthesize'));
-  els.btnExport.addEventListener('click', exportCurrentRoomMarkdown);
+  els.btnExport.addEventListener('click', () => exportCurrentRoomMarkdown('downloads'));
+  if (els.toastBar) {
+    els.toastBar.addEventListener('click', async (e) => {
+      const btn = e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-export-action]') : null;
+      if (!btn) return;
+      const act = btn.getAttribute('data-export-action');
+      if (act === 'close') {
+        els.toastBar.classList.add('hidden');
+        els.toastBar.classList.remove('export-banner');
+        return;
+      }
+      if (act === 'reveal' && state.lastExport?.exportId) {
+        try {
+          await apiFetch('/api/rooms/reveal-export', {
+            method: 'POST',
+            body: JSON.stringify({ exportId: state.lastExport.exportId }),
+          });
+        } catch (err) {
+          showToast(`打开文件夹失败: ${err.message}`, true);
+        }
+        return;
+      }
+      if (act === 'save-project') {
+        await exportCurrentRoomMarkdown('project');
+        return;
+      }
+      if (act === 'copy' && state.lastExport?.markdown) {
+        const ok = await copyTextRobust(state.lastExport.markdown);
+        if (ok) {
+          btn.textContent = '✅ 已复制';
+          setTimeout(() => {
+            btn.textContent = '📋 复制全文';
+          }, 1800);
+        } else {
+          showToast('当前环境剪贴板受限，请直接点击「打开所在文件夹」获取 .md 文件', true);
+        }
+      }
+    });
+  }
 
   async function handleSpaceDeleteClick(spaceId) {
     if (!spaceId) return;

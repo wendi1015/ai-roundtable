@@ -1310,6 +1310,58 @@ function removeGeminiWebRecord(id) {
   if (fp && existsSync(fp)) unlinkSync(fp);
 }
 
+function hasExistingDir(dirPath) {
+  try {
+    return Boolean(dirPath && existsSync(dirPath) && statSync(dirPath).isDirectory());
+  } catch {
+    return false;
+  }
+}
+
+function getDefaultDownloadsDir() {
+  const custom = String(process.env.ROUNDTABLE_EXPORT_DIR || '').trim();
+  if (custom) {
+    mkdirSync(custom, { recursive: true });
+    return custom;
+  }
+  const dl = join(HOME, 'Downloads');
+  if (hasExistingDir(dl)) return dl;
+  const fallback = join(PROJECT_APP_DIR, 'exports');
+  mkdirSync(fallback, { recursive: true });
+  return fallback;
+}
+
+function writeExportFile(targetDir, baseFileName, content) {
+  mkdirSync(targetDir, { recursive: true });
+  const stem = baseFileName.endsWith('.md') ? baseFileName.slice(0, -3) : baseFileName;
+  let finalName = `${stem}.md`;
+  let fullPath = join(targetDir, finalName);
+  let suffix = 1;
+  while (existsSync(fullPath) && suffix < 100) {
+    finalName = `${stem}_${suffix}.md`;
+    fullPath = join(targetDir, finalName);
+    suffix++;
+  }
+  writeFileSync(fullPath, content, 'utf-8');
+  return { fileName: finalName, savedPath: fullPath, savedDir: targetDir };
+}
+
+function revealFileInOs(savedPath) {
+  if (!savedPath || !existsSync(savedPath)) return false;
+  try {
+    if (process.platform === 'win32') {
+      spawn('explorer.exe', [`/select,${savedPath}`], { detached: true, stdio: 'ignore' }).unref();
+    } else if (process.platform === 'darwin') {
+      spawn('open', ['-R', savedPath], { detached: true, stdio: 'ignore' }).unref();
+    } else {
+      spawn('xdg-open', [dirname(savedPath)], { detached: true, stdio: 'ignore' }).unref();
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function appendRoomMessage(room, msg) {
   const nextSeq = (room.messages.length > 0 ? room.messages[room.messages.length - 1].seq : 0) + 1;
   const entry = {
@@ -1965,11 +2017,94 @@ async function executeRoomWorkflow(
 // Unified API Route Handlers (Mounted on both SidecarApp & Standalone Server)
 // ---------------------------------------------------------------------------
 
+const recentExports = new Map();
+
+function sanitizeExportFilename(title) {
+  const cleaned = String(title || '')
+    .replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^[.\s_]+|[.\s_]+$/g, '');
+  return (cleaned || '三方圆桌讨论').slice(0, 60);
+}
+
+function formatExportTimestamps(d = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0');
+  const yyyy = d.getFullYear();
+  const mm = pad(d.getMonth() + 1);
+  const dd = pad(d.getDate());
+  const hh = pad(d.getHours());
+  const mi = pad(d.getMinutes());
+  const ss = pad(d.getSeconds());
+  return {
+    compact: `${yyyy}${mm}${dd}_${hh}${mi}${ss}`,
+    human: `${yyyy}-${mm}-${dd} ${hh}:${mi}:${ss}`,
+  };
+}
+
+function formatMsgExportTime(iso) {
+  if (!iso) return '';
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return formatExportTimestamps(d).human;
+  } catch {
+    return '';
+  }
+}
+
+function buildRoomExportMarkdown(room, humanTime = '') {
+  const exportTime = humanTime || formatExportTimestamps(new Date()).human;
+  const projs = Array.isArray(room.projects) && room.projects.length > 0 ? room.projects : [];
+  let projectLine = `- **关联项目**: ${room.projectName || '未绑定'}${room.cwd ? ` (\`${room.cwd}\`)` : ''}`;
+  if (projs.length > 1) {
+    const joined = projs.map((p) => `${p.name || '项目'}${p.cwd ? ` (\`${p.cwd}\`)` : ''}`).join(' ； ');
+    projectLine = `- **关联多项目工作区 (${projs.length})**: ${joined}`;
+  } else if (projs.length === 1) {
+    const p0 = projs[0];
+    projectLine = `- **关联项目**: ${p0.name || room.projectName || '未绑定'}${p0.cwd ? ` (\`${p0.cwd}\`)` : ''}`;
+  }
+
+  const lines = [
+    `# ${room.title || '三方圆桌讨论'}`,
+    '',
+    projectLine,
+    `- **Antigravity conversation_id**: \`${room.antigravityConversationId || '无'}\`${room.agyModel ? ` (${room.agyModel})` : ''}`,
+    `- **ChatGPT thread_id**: \`${room.chatgptThreadId || '无'}\`${room.gptModel ? ` (${room.gptModel}${room.gptThinking ? ` / ${room.gptThinking}` : ''})` : ''}`,
+    `- **导出时间**: ${exportTime}`,
+    '',
+    '---',
+    '',
+  ];
+
+  for (const m of room.messages || []) {
+    const icon =
+      m.sender === 'user'
+        ? '👤'
+        : m.sender === 'antigravity'
+        ? '🤖'
+        : m.sender === 'chatgpt'
+        ? '🧠'
+        : m.sender === 'gemini_web'
+        ? '✨'
+        : '⚠️';
+    const rtag = m.round ? `（第 ${m.round} 轮）` : '';
+    const tstr = formatMsgExportTime(m.createdAt);
+    lines.push(`## ${icon} ${m.senderLabel || m.sender}${rtag}${tstr ? ` — ${tstr}` : ''}`);
+    lines.push('');
+    lines.push(String(m.text || ''));
+    lines.push('');
+    lines.push('---');
+    lines.push('');
+  }
+  return lines.join('\n');
+}
+
 function getStaticAsset(filename) {
   const localFile = join(__dirname, 'web', filename);
   const scratchFile = join(PROJECT_APP_DIR, 'web', filename);
-  if (existsSync(scratchFile)) return readFileSync(scratchFile, 'utf-8');
   if (existsSync(localFile)) return readFileSync(localFile, 'utf-8');
+  if (existsSync(scratchFile)) return readFileSync(scratchFile, 'utf-8');
   return '';
 }
 
@@ -1979,7 +2114,7 @@ const API_ROUTES = {
     const gptCat = loadChatgptModelCatalog();
     return {
       ok: true,
-      version: '1.6.0',
+      version: '1.6.1',
       convergenceMaxRounds: CONVERGENCE_MAX_ROUNDS,
       antigravityReady: IS_SIDECAR_ENV,
       chatgptReady: Boolean(findCodexExe()),
@@ -2078,7 +2213,7 @@ const API_ROUTES = {
   'GET /api/gemini-web/ping': async () => ({
     ok: true,
     service: 'ai-roundtable',
-    version: '1.6.0',
+    version: '1.6.1',
   }),
 
   'POST /api/rooms/recover': async (data) => {
@@ -2328,6 +2463,67 @@ const API_ROUTES = {
     room.activeRun = null;
     saveRoom(room);
     return { ok: true, room };
+  },
+
+  'POST /api/rooms/export': async (data) => {
+    const room = readRoom(data?.roomId);
+    if (!room) return { ok: false, error: '讨论室不存在' };
+    if (!Array.isArray(room.messages) || room.messages.length === 0) {
+      return { ok: false, error: '当前讨论群暂无可导出的消息。' };
+    }
+    const primaryCwd =
+      (Array.isArray(room.projects) && room.projects[0]?.cwd) || room.cwd || '';
+    const checkDir = typeof hasExistingDir === 'function' ? hasExistingDir : (p) => existsSync(p);
+    const hasProjectDir = Boolean(primaryCwd && checkDir(primaryCwd));
+    const targetMode = data?.target === 'project' ? 'project' : 'downloads';
+    if (targetMode === 'project' && !hasProjectDir) {
+      return { ok: false, error: '当前讨论群未绑定有效的本地项目目录' };
+    }
+    const exportDir =
+      targetMode === 'project'
+        ? primaryCwd
+        : typeof getDefaultDownloadsDir === 'function'
+        ? getDefaultDownloadsDir()
+        : 'exports';
+
+    const ts = formatExportTimestamps(new Date());
+    const markdown = buildRoomExportMarkdown(room, ts.human);
+    const baseName = `${sanitizeExportFilename(room.title)}_三方讨论纪要_${ts.compact}.md`;
+    const written =
+      typeof writeExportFile === 'function'
+        ? writeExportFile(exportDir, baseName, markdown)
+        : { fileName: baseName, savedPath: join(exportDir, baseName), savedDir: exportDir };
+
+    const exportId = `exp_${Date.now()}_${randomBytes(3).toString('hex')}`;
+    if (recentExports.size >= 100) {
+      const oldestKey = recentExports.keys().next().value;
+      if (oldestKey) recentExports.delete(oldestKey);
+    }
+    recentExports.set(exportId, written.savedPath);
+
+    return {
+      ok: true,
+      exportId,
+      fileName: written.fileName,
+      savedPath: written.savedPath,
+      savedDir: written.savedDir,
+      target: targetMode,
+      hasProjectDir,
+      markdown,
+    };
+  },
+
+  'POST /api/rooms/reveal-export': async (data) => {
+    const exportId = String(data?.exportId || '').trim();
+    const savedPath = exportId ? recentExports.get(exportId) : '';
+    if (!savedPath) {
+      return { ok: false, error: '未找到导出记录（可能服务已重启，请重新点击导出）' };
+    }
+    const ok = typeof revealFileInOs === 'function' ? revealFileInOs(savedPath) : true;
+    if (!ok) {
+      return { ok: false, error: '无法打开资源管理器，请直接按导出路径查找文件' };
+    }
+    return { ok: true, savedPath };
   },
 
   'POST /api/rooms/stop': async (data) => {

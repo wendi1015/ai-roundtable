@@ -46,7 +46,7 @@ function harness() {
   vm.createContext(context);
   assert.ok(source.includes('  startLoop();'));
   vm.runInContext(source.replace('  startLoop();',
-    '  globalThis.subject = { state, selectRoom, pollCurrentRoom, sendMessage, refreshRoomList, renderCurrentRoom, renderRoomList, handleSidebarDeleteClick, handleHeaderClearClick, handleHeaderDeleteClick, refreshGeminiWebList, importGeminiConversation, cycleFirstSpeaker, openRoomModal };'), context);
+    '  globalThis.subject = { state, selectRoom, pollCurrentRoom, sendMessage, refreshRoomList, renderCurrentRoom, renderRoomList, handleSidebarDeleteClick, handleHeaderClearClick, handleHeaderDeleteClick, refreshGeminiWebList, importGeminiConversation, cycleFirstSpeaker, openRoomModal, exportCurrentRoomMarkdown };'), context);
   element('select-agy-model').value = 'gemini-4-carbon';
   element('select-agy-thinking').value = 'high';
   element('select-gpt-model').value = '';
@@ -455,4 +455,40 @@ test('Topic spaces render collapsible tree, auto-inherit multi-projects in room 
   assert.equal(payload.firstSpeaker, 'chatgpt');
   h.pending[0].respond({ ok: false, error: 'done check' });
   await sending;
+});
+
+test('exportCurrentRoomMarkdown saves via backend API inside sandboxed Sidecar iframe and renders interactive export banner', async () => {
+  const h = harness();
+  h.state.currentRoomId = 'r-exp';
+  h.state.currentRoom = {
+    ...room('r-exp', 1),
+    title: '导出测试群',
+    messages: [
+      { seq: 1, id: 'u1', sender: 'user', senderLabel: '你', text: '总结一下方案' },
+      { seq: 2, id: 'a1', sender: 'antigravity', senderLabel: 'Antigravity', round: 1, text: '核心方案已收敛' },
+    ],
+  };
+
+  const exporting = h.exportCurrentRoomMarkdown('downloads');
+  assert.equal(h.element('btn-export').disabled, true);
+  assert.equal(h.pending[0].path, '/api/rooms/export');
+  const reqBody = JSON.parse(h.pending[0].options.body);
+  assert.deepEqual(reqBody, { roomId: 'r-exp', target: 'downloads' });
+
+  h.pending[0].respond({
+    ok: true,
+    exportId: 'exp_123',
+    fileName: '导出测试群_三方讨论纪要_20261216_002500.md',
+    savedPath: 'C:\\Downloads\\导出测试群_三方讨论纪要_20261216_002500.md',
+    target: 'downloads',
+    hasProjectDir: true,
+    markdown: '# 导出测试群\n\n核心方案已收敛\n',
+  });
+  const res = await exporting;
+  assert.equal(res.exportId, 'exp_123');
+  assert.equal(h.element('btn-export').disabled, false);
+  assert.match(h.element('toast-bar').innerHTML, /已导出 Markdown/);
+  assert.match(h.element('toast-bar').innerHTML, /data-export-action="reveal"/);
+  assert.match(h.element('toast-bar').innerHTML, /data-export-action="save-project"/);
+  assert.match(h.element('toast-bar').innerHTML, /data-export-action="copy"/);
 });

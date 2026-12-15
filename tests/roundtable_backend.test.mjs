@@ -165,10 +165,22 @@ function workflowHarness() {
     seenIds: { antigravity: [], chatgpt: [] }, agyModel: 'gemini-4-carbon-high', activeRun: { pendingAgents: ['antigravity'] } };
   let spaces = [];
   const pending = [], queue = [], controllers = new Map(), geminiStore = new Map();
+  const exportsWritten = [], revealedPaths = [];
   let nextId = 0;
   const ctx = vm.createContext({
     AbortController, Date, IS_SIDECAR_ENV: true, activeRoomControllers: controllers,
     CODEX_DIR: 'mock', existsSync: () => false, join: (...parts) => parts.join('/'),
+    hasExistingDir: (p) => p === 'C:\\workspace\\frontend-app',
+    getDefaultDownloadsDir: () => 'C:\\mock-downloads',
+    writeExportFile: (dir, fileName, content) => {
+      const savedPath = `${dir}\\${fileName}`;
+      exportsWritten.push({ dir, fileName, content, savedPath });
+      return { fileName, savedPath, savedDir: dir };
+    },
+    revealFileInOs: (p) => {
+      revealedPaths.push(p);
+      return true;
+    },
     readSpacesList: () => structuredClone(spaces),
     writeSpacesList: (arr) => { spaces = structuredClone(arr); },
     listRooms: () => [structuredClone(room)],
@@ -205,7 +217,7 @@ function workflowHarness() {
   vm.runInContext(declaration('function normalizeChatgptThinking(', '// Group Chat Room Storage'), ctx);
   vm.runInContext(declaration('function appendRoomMessage(', 'function getStaticAsset('), ctx);
   vm.runInContext(declaration('const API_ROUTES = {', '// 1. Standalone Loopback Server') + '\nglobalThis.api = API_ROUTES;', ctx);
-  return { ctx, pending, queue, controllers, room: () => room, setRoom: (r) => { room = r; } };
+  return { ctx, pending, queue, controllers, exportsWritten, revealedPaths, room: () => room, setRoom: (r) => { room = r; } };
 }
 test('An aborted old workflow cannot write replies, progress or clear the replacement run', async () => {
   const h = workflowHarness();
@@ -758,4 +770,45 @@ test('Multi-project rooms mount all directories (--add-dir + workspace table), e
   await h.ctx.api['POST /api/spaces/delete']({ spaceId: sid });
   assert.equal(h.room().spaceId, '');
   assert.equal(h.room().messages.length, 2);
+});
+
+test('POST /api/rooms/export writes clean Markdown to Downloads or bound project dir and reveal-export validates exportId', async () => {
+  const h = workflowHarness();
+  h.setRoom({
+    ...h.room(),
+    title: 'API: 鉴权/重构? 方案',
+    projects: [
+      { name: 'frontend-app', cwd: 'C:\\workspace\\frontend-app' },
+      { name: 'backend-api', cwd: 'C:\\workspace\\backend-api' },
+    ],
+    antigravityConversationId: 'cid-exp',
+    chatgptThreadId: 'tid-exp',
+    messages: [
+      { id: 'm1', seq: 1, sender: 'user', senderLabel: '你', text: '对齐鉴权流程', createdAt: '2026-12-16T00:10:00.000Z' },
+      { id: 'm2', seq: 2, sender: 'antigravity', senderLabel: 'Antigravity · Gemini 4 Carbon (High)', round: 1, text: '建议使用短期令牌。', createdAt: '2026-12-16T00:10:15.000Z' },
+      { id: 'm3', seq: 3, sender: 'chatgpt', senderLabel: 'ChatGPT', round: 1, text: '同意，无异议。', createdAt: '2026-12-16T00:10:30.000Z' },
+    ],
+  });
+
+  const dlOut = await h.ctx.api['POST /api/rooms/export']({ roomId: 'room', target: 'downloads' });
+  assert.equal(dlOut.ok, true);
+  assert.equal(dlOut.hasProjectDir, true);
+  assert.equal(dlOut.savedDir, 'C:\\mock-downloads');
+  assert.doesNotMatch(dlOut.fileName, /[\\/:*?"<>|]/);
+  assert.match(dlOut.markdown, /关联多项目工作区 \(2\)/);
+  assert.match(dlOut.markdown, /建议使用短期令牌/);
+  assert.equal(h.exportsWritten.length, 1);
+
+  const projOut = await h.ctx.api['POST /api/rooms/export']({ roomId: 'room', target: 'project' });
+  assert.equal(projOut.ok, true);
+  assert.equal(projOut.savedDir, 'C:\\workspace\\frontend-app');
+  assert.equal(h.exportsWritten.length, 2);
+
+  const revBad = await h.ctx.api['POST /api/rooms/reveal-export']({ exportId: 'forged-id' });
+  assert.equal(revBad.ok, false);
+  assert.equal(h.revealedPaths.length, 0);
+
+  const revOk = await h.ctx.api['POST /api/rooms/reveal-export']({ exportId: dlOut.exportId });
+  assert.equal(revOk.ok, true);
+  assert.deepEqual(h.revealedPaths, [dlOut.savedPath]);
 });

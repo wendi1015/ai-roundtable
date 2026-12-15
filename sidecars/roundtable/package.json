@@ -1,6 +1,6 @@
 {
   "name": "roundtable",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "type": "module",
   "description": "Three-way AI Roundtable (User + Antigravity + ChatGPT)"
 }
