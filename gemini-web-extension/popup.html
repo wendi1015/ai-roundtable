@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <title>Gemini 网页同步器</title>
+  <style>
+    body {
+      margin: 0;
+      padding: 14px;
+      width: 280px;
+      background: #0f172a;
+      color: #f8fafc;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      font-size: 13px;
+    }
+    h3 {
+      margin: 0 0 10px;
+      font-size: 14px;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .card {
+      background: #1e293b;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      padding: 10px;
+      margin-bottom: 10px;
+      line-height: 1.5;
+      font-size: 12px;
+      color: #cbd5e1;
+    }
+    .btn {
+      width: 100%;
+      border: none;
+      border-radius: 7px;
+      padding: 8px 12px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      background: linear-gradient(135deg, #4f46e5, #2563eb);
+      color: #fff;
+      margin-bottom: 8px;
+    }
+    .btn.secondary {
+      background: #334155;
+      color: #e2e8f0;
+      font-size: 12px;
+      padding: 6px 10px;
+    }
+    .btn:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 6px;
+    }
+    .hint {
+      color: #94a3b8;
+      font-size: 11px;
+      margin-top: 4px;
+    }
+  </style>
+</head>
+<body>
+  <h3>✨ Gemini 网页对话同步器</h3>
+  <div class="card" id="status-box">正在检查本地三方圆桌服务状态...</div>
+
+  <button class="btn" id="btn-sync-now">⚡ 同步当前 Gemini 标签页</button>
+  <button class="btn secondary" id="btn-flush" style="display:none;">📦 立即补传离线暂存队列</button>
+
+  <div class="card">
+    <div class="row">
+      <span>打开对话时自动归档</span>
+      <input type="checkbox" id="chk-auto" />
+    </div>
+    <div class="hint">同步后可在 Antigravity、ChatGPT 或「三方圆桌 → 📥 导入 Gemini」直接读取接着讨论。</div>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

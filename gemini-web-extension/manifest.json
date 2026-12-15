@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "Gemini 网页对话同步器 · AI 三方圆桌",
+  "version": "1.5.0",
+  "description": "一键（或自动）将 gemini.google.com 网页端多轮对话同步到本地历史库，供 Antigravity、ChatGPT 与三方圆桌检索和接力讨论。",
+  "permissions": [
+    "storage",
+    "alarms",
+    "activeTab"
+  ],
+  "host_permissions": [
+    "https://gemini.google.com/*",
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Gemini 网页对话同步器",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://gemini.google.com/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

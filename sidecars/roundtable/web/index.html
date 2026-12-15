@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AI 三方圆桌讨论室 · 你 + Antigravity + ChatGPT</title>
+  <script src="/preload.js"></script>
+  <script>/*__ROUNDTABLE_BOOTSTRAP__*/</script>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="app" class="layout">
+    <!-- Left Sidebar -->
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-header">
+        <div class="brand">
+          <span class="brand-icon">⚡</span>
+          <div>
+            <div class="brand-title">三方圆桌讨论室</div>
+            <div class="brand-sub">你 · Antigravity · ChatGPT</div>
+          </div>
+        </div>
+        <button id="btn-close-sidebar" class="icon-btn mobile-only" title="收起侧栏">✕</button>
+      </div>
+
+      <div class="engine-status" id="engine-status">
+        <span class="status-pill" id="status-agy"><i class="dot"></i> Antigravity 检测中</span>
+        <span class="status-pill" id="status-gpt"><i class="dot"></i> ChatGPT 检测中</span>
+      </div>
+
+      <div class="sidebar-actions split-actions">
+        <button id="btn-new-space" class="ghost-btn" title="新建主题项目空间，分层归类多个讨论群并共享多项目目录">📁 新建空间</button>
+        <button id="btn-new-room" class="primary-btn">＋ 新建讨论群</button>
+      </div>
+
+      <div id="room-list" class="room-list"></div>
+
+      <div class="sidebar-footer">
+        <div id="standalone-link-box" class="standalone-tip"></div>
+      </div>
+    </aside>
+
+    <!-- Main Chat Area -->
+    <main class="chat-panel">
+      <header class="chat-header">
+        <div class="header-left">
+          <button id="btn-toggle-sidebar" class="icon-btn" title="切换讨论群列表">☰</button>
+          <div class="room-meta">
+            <h1 id="current-room-title">三方圆桌讨论室</h1>
+            <div id="current-room-sub" class="room-sub">选择一个讨论群，或点击左侧「＋ 新建三方讨论群」开始</div>
+          </div>
+        </div>
+        <div class="header-actions">
+          <button id="btn-edit-room" class="ghost-btn" title="修改当前讨论群所属的主题空间、群名称或关联的多项目工作区">📂 空间/项目</button>
+          <button id="btn-import-gemini" class="ghost-btn" title="导入已同步的 gemini.google.com 网页对话作为讨论前情">✨ 导入 Gemini</button>
+          <button id="btn-clear" class="ghost-btn" title="保留当前绑定项目，清空消息并开启全新双端上下文（解锁模型选择）">🧹 清空上下文</button>
+          <button id="btn-synthesize" class="ghost-btn" title="让模型客观总结当前对话的结论与要点">📋 总结要点</button>
+          <button id="btn-export" class="ghost-btn" title="导出完整三方对话 Markdown 记录">📥 导出 .md</button>
+          <button id="btn-delete-room" class="ghost-btn danger-ghost" title="删除当前讨论群记录">🗑 删除</button>
+        </div>
+      </header>
+
+      <div id="toast-bar" class="toast-bar hidden"></div>
+
+      <section id="timeline" class="timeline"></section>
+
+      <footer class="composer">
+        <div class="composer-toolbar">
+          <div class="mode-tabs-wrap">
+            <div class="mode-tabs" id="mode-tabs">
+              <button type="button" class="mode-tab active" data-mode="both">💬 三方互动</button>
+              <button type="button" class="mode-tab" data-mode="antigravity">🤖 仅 @Antigravity</button>
+              <button type="button" class="mode-tab" data-mode="chatgpt">🧠 仅 @ChatGPT</button>
+            </div>
+            <button type="button" id="btn-first-speaker" class="first-speaker-btn" title="点击切换本轮谁先开始发言（自动 / Antigravity 先 / ChatGPT 先）">⚡ 首发: 自动</button>
+          </div>
+
+          <div class="composer-options">
+            <label id="agy-opts-wrap" class="opt-label" title="选择 Antigravity 侧具体模型与思考等级">
+              Antigravity
+              <select id="select-agy-model">
+                <option value="gemini-4-carbon" selected>Gemini 4 Carbon</option>
+                <option value="gemini-4-argon">Gemini 4 Argon</option>
+                <option value="gemini-3.8-flash">Gemini 3.8 Flash</option>
+                <option value="claude-opus-5-5">Opus 5.5</option>
+              </select>
+              <select id="select-agy-thinking" title="Antigravity 思考等级">
+                <option value="high" selected>High</option>
+                <option value="medium">Medium</option>
+                <option value="low">Low</option>
+              </select>
+            </label>
+
+            <label id="gpt-opts-wrap" class="opt-label" title="选择 ChatGPT 侧具体模型与思考等级（留默认则跟随 ~/.codex/config.toml）">
+              ChatGPT
+              <select id="select-gpt-model">
+                <option value="" selected>默认模型</option>
+              </select>
+              <select id="select-gpt-thinking" title="ChatGPT 思考等级 (Reasoning Effort)">
+                <option value="" selected>默认思考</option>
+                <option value="low">Low</option>
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
+                <option value="xhigh">XHigh</option>
+                <option value="max">Max</option>
+                <option value="ultra">Ultra</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <div class="composer-input-row">
+          <textarea
+            id="prompt-input"
+            rows="2"
+            placeholder="输入议题开启交替讨论（双方双向确认收敛后自动停止，讨论中随时输入可插嘴引导）……"
+          ></textarea>
+          <div class="send-btns">
+            <button id="btn-stop" class="danger-btn hidden" type="button">⏹ 停止</button>
+            <button id="btn-send" class="send-btn" type="button">发送</button>
+          </div>
+        </div>
+      </footer>
+    </main>
+  </div>
+
+  <!-- New / Edit Room Modal -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <h2 id="room-modal-heading">新建三方圆桌讨论群</h2>
+        <button id="btn-modal-close" class="icon-btn">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="field">
+          <span>所属主题项目空间（选择后将自动勾选该空间绑定的项目）</span>
+          <select id="modal-space"></select>
+        </label>
+        <div class="field">
+          <span>关联本地项目工作区（可多选，例如同时勾选 frontend-app 与 backend-api）</span>
+          <div id="modal-projects-list" class="multi-proj-list"></div>
+          <input id="modal-custom-cwd" type="text" placeholder="可选：补充自定义本地目录路径（多个路径用 ; 分隔）" />
+        </div>
+        <label class="field">
+          <span>讨论群名称（可选，留空自动生成）</span>
+          <input id="modal-title" type="text" placeholder="例如：API 契约与鉴权方案对齐" />
+        </label>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-modal-cancel" class="ghost-btn">取消</button>
+        <button id="btn-modal-create" class="primary-btn">创建并进入</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- New / Edit Topic Space Modal -->
+  <div id="space-modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <h2 id="space-modal-heading">📁 新建主题项目空间</h2>
+        <button id="btn-space-modal-close" class="icon-btn">✕</button>
+      </div>
+      <div class="modal-body">
+        <label class="field">
+          <span>主题空间名称（用于分组管理多个相关讨论群）</span>
+          <input id="space-modal-name" type="text" placeholder="例如：V2 核心架构重构" />
+        </label>
+        <div class="field">
+          <span>空间默认关联的本地项目（可多选，空间下新建的讨论群将自动继承）</span>
+          <div id="space-projects-list" class="multi-proj-list"></div>
+          <input id="space-custom-cwd" type="text" placeholder="可选：补充自定义本地目录路径（多个路径用 ; 分隔）" />
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-space-modal-cancel" class="ghost-btn">取消</button>
+        <button id="btn-space-modal-save" class="primary-btn">保存主题空间</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Import Gemini Web Conversation Modal -->
+  <div id="gemini-modal-backdrop" class="modal-backdrop hidden">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <h2>✨ 导入 Gemini 官方网页对话 (gemini.google.com)</h2>
+        <button id="btn-gemini-modal-close" class="icon-btn">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="gemini-search-row">
+          <input id="gemini-search-input" type="text" placeholder="搜索已同步的 Gemini 网页对话标题或内容……" />
+          <button id="btn-gemini-refresh" class="ghost-btn" type="button">🔄 刷新</button>
+        </div>
+        <div id="gemini-conv-list" class="gemini-conv-list"></div>
+
+        <details class="paste-fallback">
+          <summary>📋 或直接粘贴 Gemini 对话文本手动导入</summary>
+          <div class="paste-fallback-body">
+            <input id="gemini-paste-title" type="text" placeholder="对话标题（可选）" />
+            <textarea id="gemini-paste-text" rows="4" placeholder="粘贴在 Gemini 中复制的问答内容……"></textarea>
+            <div style="display:flex;justify-content:flex-end;">
+              <button id="btn-gemini-paste-import" class="primary-btn" type="button">保存并导入新建讨论</button>
+            </div>
+          </div>
+        </details>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,22 @@
+# Local generated configs & runtime tokens (never commit)
+mcp_config.json
+.runtime.json
+sidecars/roundtable/.runtime.json
+.gemini-sync-token
+gemini-web-extension/sync_config.js
+
+# Local user data & conversation history
+rooms/
+spaces.json
+gemini-web-history/
+
+# Python / Node / OS caches
+__pycache__/
+*.py[cod]
+*$py.class
+node_modules/
+.DS_Store
+Thumbs.db
+*.log
+.env
+.env.*

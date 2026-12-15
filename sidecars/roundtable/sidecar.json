@@ -1,0 +1,21 @@
+{
+  "command": "node",
+  "args": ["main.mjs"],
+  "restart_policy": "always",
+  "display_name": "AI 三方圆桌讨论室",
+  "description": "你 + Antigravity（支持 Gemini 4 Carbon / Argon / 3.8 Flash / Opus 5.5）+ ChatGPT 三方实时群聊面板与跨客户端实时互调桥接服务。",
+  "has_web_ui": true,
+  "agent_permissions": {
+    "allows_user_interactions": false
+  },
+  "ui_config": {
+    "display_name": "AI 三方圆桌讨论室",
+    "views": [
+      {
+        "path": "/",
+        "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+        "title": "三方圆桌"
+      }
+    ]
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "chatgpt-projects": {
+      "command": "<PYTHON_EXECUTABLE>",
+      "args": [
+        "-u",
+        "<PLUGIN_DIR>/scripts/chatgpt_mcp_server.py"
+      ],
+      "cwd": "<PLUGIN_DIR>",
+      "env": {
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONUTF8": "1"
+      }
+    }
+  }
+}
