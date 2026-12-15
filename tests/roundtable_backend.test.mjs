@@ -716,22 +716,32 @@ test('Multi-project rooms mount all directories (--add-dir + workspace table), e
     { name: 'backend-api', cwd: 'C:\\workspace\\backend-api', agyProjectId: 'pid-res' },
   ];
 
-  // 1. ChatGPT receives -C <primary> and --add-dir <secondary>
+  // 1. ChatGPT receives -C <PROJECT_APP_DIR> (dedicated 三方圆桌 project) and --add-dir for ALL target projects
   const c = chatgptHarness([partial, { type: 'turn.completed' }]);
   const gptOut = await c.ctx.runChatgptTurn({ prompt: 'Compare paper and experiments', projects: twoProjs });
   assert.equal(gptOut.ok, true);
   const args = c.spawnCalls[0];
-  assert.ok(args.includes('-C') && args.includes('C:\\workspace\\frontend-app'), `missing -C primary dir in ${args}`);
-  assert.ok(args.includes('--add-dir') && args.includes('C:\\workspace\\backend-api'), `missing --add-dir secondary dir in ${args}`);
+  const cIdx = args.indexOf('-C');
+  assert.ok(cIdx >= 0 && args[cIdx + 1] === 'mock', `expected -C dedicated roundtable dir ('mock'), got ${args}`);
+  assert.ok(args.includes('--add-dir') && args.includes('C:\\workspace\\frontend-app'), `missing --add-dir primary target dir in ${args}`);
+  assert.ok(args.includes('--add-dir') && args.includes('C:\\workspace\\backend-api'), `missing --add-dir secondary target dir in ${args}`);
 
-  // 2. Antigravity receives multi-project workspace listing in wrapped prompt
+  // 2. Antigravity creates conversation under dedicated 三方圆桌 projectId (NOT target project's agyProjectId) while listing all target workspaces in prompt
+  const agySubmissions = [];
   const g = geminiHarness({
+    getRoundtableAgyProjectId: () => 'pid-roundtable-dedicated',
+    execAgentApi: async (apiArgs, projectId) => {
+      agySubmissions.push({ apiArgs, projectId });
+      return { response: { newConversation: { conversationId: 'test-cid' } } };
+    },
     getAgySummaryRow: () => ({ step_count: 2, status: 'CASCADE_RUN_STATUS_IDLE', not_fully_idle: 0, killed: 0 }),
   });
   const agyOut = await g.ctx.runAntigravityTurn({ prompt: 'Cross-check paper and repo', projects: twoProjs });
   assert.equal(agyOut.ok, true);
-  const sentPrompt = g.calls[0][g.calls[0].length - 1];
+  assert.equal(agySubmissions[0].projectId, 'pid-roundtable-dedicated');
+  const sentPrompt = agySubmissions[0].apiArgs[agySubmissions[0].apiArgs.length - 1];
   assert.match(sentPrompt, /当前联合绑定多项目工作区（共 2 个/);
+  assert.match(sentPrompt, /三方圆桌/);
   assert.match(sentPrompt, /frontend-app/);
   assert.match(sentPrompt, /C:\\workspace\\backend-api/);
 

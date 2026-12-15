@@ -138,6 +138,23 @@ class BridgeTests(unittest.TestCase):
         self.assertFalse(bad["ok"])
         self.assertEqual(run2.call_count, 0)
 
+    def test_chatgpt_discuss_archives_in_dedicated_roundtable_dir_and_mounts_target_project(self):
+        import tempfile
+
+        output = "\n".join(json.dumps(e) for e in [self.message("OK"), {"type": "turn.completed"}])
+        proc = subprocess.CompletedProcess([], 0, output, "")
+        with tempfile.TemporaryDirectory() as target_proj_dir:
+            with patch.object(bridge, "find_codex_exe", return_value="mock-codex"), \
+                 patch.object(bridge, "resolve_chatgpt_project_cwd", return_value=(target_proj_dir, "target-proj")), \
+                 patch.object(bridge.subprocess, "run", return_value=proc) as run:
+                res = bridge.call_chatgpt_discuss("Check repo", project="target-proj")
+            self.assertTrue(res["ok"])
+            cmd = run.call_args.args[0]
+            c_idx = cmd.index("-C")
+            self.assertTrue(cmd[c_idx + 1].endswith("ai-roundtable"), cmd)
+            add_idx = cmd.index("--add-dir")
+            self.assertEqual(cmd[add_idx + 1], target_proj_dir)
+
     def test_antigravity_mcp_opus_output_has_no_gemini_label(self):
         opus_success = {
             "ok": True,

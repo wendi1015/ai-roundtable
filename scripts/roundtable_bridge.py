@@ -339,9 +339,21 @@ def resolve_antigravity_model_spec(
     }
 
 
-def _build_chatgpt_roundtable_prompt(user_prompt: str, is_resume: bool) -> str:
+def _build_chatgpt_roundtable_prompt(
+    user_prompt: str,
+    is_resume: bool,
+    target_cwd: str = "",
+    target_project_name: str = "",
+) -> str:
+    ws_hint = ""
+    if target_cwd:
+        label = f"{target_project_name} ({target_cwd})" if target_project_name else target_cwd
+        ws_hint = (
+            f"\n\n[当前讨论关联的目标项目工作区：`{label}`（本会话统一归档于独立的「三方圆桌」项目下，"
+            "你可直接按该路径只读查阅目标项目中的代码、文档与 AGENTS.md）]"
+        )
     note = (
-        "\n\n[环境说明：当前为用户、Antigravity 侧模型与你 (ChatGPT) 的三方共享对话。"
+        f"{ws_hint}\n\n[环境说明：当前为用户、Antigravity 侧模型与你 (ChatGPT) 的三方共享对话。"
         "请只以 ChatGPT 身份完成你当前这一轮发言（切勿代写用户或对方模型的发言），"
         "严格遵循上述用户的实际指令与上下文直接回应，不套用任何预设模板，且勿反向调用 antigravity_discuss 工具。]"
     )
@@ -457,8 +469,16 @@ def call_chatgpt_discuss(
         )
         if eff_thinking:
             cmd.extend(["-c", f'model_reasoning_effort="{eff_thinking}"'])
-        if cwd_path and os.path.isdir(cwd_path):
-            cmd.extend(["-C", cwd_path])
+        roundtable_root = os.path.join(AGY_DATA_DIR, "scratch", "ai-roundtable")
+        os.makedirs(roundtable_root, exist_ok=True)
+        cmd.extend(["-C", roundtable_root])
+        if (
+            cwd_path
+            and os.path.isdir(cwd_path)
+            and os.path.normcase(os.path.normpath(cwd_path))
+            != os.path.normcase(os.path.normpath(roundtable_root))
+        ):
+            cmd.extend(["--add-dir", cwd_path])
         if model:
             cmd.extend(["-m", model])
         cmd.append("-")
@@ -468,14 +488,15 @@ def call_chatgpt_discuss(
     env["PYTHONIOENCODING"] = "utf-8"
     env["ROUNDTABLE_PEER_CALL"] = "1"
 
-    wrapped_input = _build_chatgpt_roundtable_prompt(clean_prompt, is_resume=is_resume)
-    run_cwd = (
-        cwd_path
-        if (cwd_path and os.path.isdir(cwd_path))
-        else os.path.join(AGY_DATA_DIR, "scratch", "ai-roundtable")
+    roundtable_root = os.path.join(AGY_DATA_DIR, "scratch", "ai-roundtable")
+    os.makedirs(roundtable_root, exist_ok=True)
+    wrapped_input = _build_chatgpt_roundtable_prompt(
+        clean_prompt,
+        is_resume=is_resume,
+        target_cwd=cwd_path,
+        target_project_name=proj_label,
     )
-    if run_cwd and not os.path.isdir(run_cwd):
-        run_cwd = None
+    run_cwd = roundtable_root if os.path.isdir(roundtable_root) else None
 
     timed_out = False
     try:

@@ -1,7 +1,7 @@
 {
   "name": "chatgpt-workspace",
   "displayName": "ChatGPT Workspace & Roundtable",
-  "version": "1.6.1",
+  "version": "1.6.2",
   "description": "双向打通本机 ChatGPT / Codex、Google Antigravity 与官方 Gemini 网页端（gemini.google.com）的项目、历史会话与技能，支持自选模型与思考等级的内嵌对谈与三方实时圆桌讨论室。",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

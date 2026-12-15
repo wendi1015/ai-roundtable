@@ -12,7 +12,7 @@
  */
 
 import { execFile, spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -35,6 +35,8 @@ const AGY_DATA_DIR = process.env.ANTIGRAVITY_DATA_DIR || join(HOME, '.gemini', '
 const AGY_CONFIG_DIR = process.env.ANTIGRAVITY_CONFIG_DIR || join(HOME, '.gemini', 'config');
 
 const PROJECT_APP_DIR = join(AGY_DATA_DIR, 'scratch', 'ai-roundtable');
+const ROUNDTABLE_DEDICATED_PROJECT_NAME = '三方圆桌';
+let cachedRoundtableAgyProjectId = '';
 const ROOMS_DIR = join(PROJECT_APP_DIR, 'rooms');
 const SPACES_FILE = join(PROJECT_APP_DIR, 'spaces.json');
 const GEMINI_WEB_DIR = process.env.GEMINI_WEB_HISTORY_DIR || join(PROJECT_APP_DIR, 'gemini-web-history');
@@ -141,6 +143,187 @@ function safeReaddir(dir) {
   }
 }
 
+function toAntigravityFolderUri(dirPath) {
+  const cleaned = cleanWinPath(dirPath).replace(/\\/g, '/');
+  if (cleaned.length >= 2 && cleaned[1] === ':') {
+    const drive = cleaned[0].toLowerCase();
+    const rest = cleaned
+      .slice(3)
+      .split('/')
+      .filter(Boolean)
+      .map((seg) => encodeURIComponent(seg))
+      .join('/');
+    return `file:///${drive}%3A/${rest}`;
+  }
+  const rest = cleaned
+    .replace(/^\/+/, '')
+    .split('/')
+    .filter(Boolean)
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+  return `file:///${rest}`;
+}
+
+function ensureAntigravityRoundtableProject() {
+  if (cachedRoundtableAgyProjectId) return cachedRoundtableAgyProjectId;
+  try {
+    mkdirSync(PROJECT_APP_DIR, { recursive: true });
+    const agyProjDir = join(AGY_CONFIG_DIR, 'projects');
+    mkdirSync(agyProjDir, { recursive: true });
+    const targetUri = toAntigravityFolderUri(PROJECT_APP_DIR);
+    const targetNorm = normPathKey(PROJECT_APP_DIR);
+
+    for (const fn of safeReaddir(agyProjDir)) {
+      if (!fn.endsWith('.json')) continue;
+      try {
+        const raw = JSON.parse(readFileSync(join(agyProjDir, fn), 'utf-8').replace(/^\uFEFF/, ''));
+        if (raw?.sidecar) continue;
+        const pid = String(raw?.id || fn.replace(/\.json$/i, '')).trim();
+        const pname = String(raw?.name || '').trim();
+        const uris = Array.isArray(raw?.projectResources?.resources)
+          ? raw.projectResources.resources.map((r) => String(r?.folderUri || '')).filter(Boolean)
+          : [];
+        const uriMatch = uris.some(
+          (u) => u.toLowerCase() === targetUri.toLowerCase() || normPathKey(u) === targetNorm
+        );
+        if (pid && (pname === ROUNDTABLE_DEDICATED_PROJECT_NAME || uriMatch)) {
+          cachedRoundtableAgyProjectId = pid;
+          return pid;
+        }
+      } catch {}
+    }
+
+    const newPid = randomUUID();
+    const doc = {
+      id: newPid,
+      name: ROUNDTABLE_DEDICATED_PROJECT_NAME,
+      projectResources: {
+        resources: [{ folderUri: targetUri }],
+      },
+      permissionGrants: { v2Migrated: true },
+      settings: {},
+      isWorkspaceOnly: false,
+    };
+    writeFileSync(join(agyProjDir, `${newPid}.json`), JSON.stringify(doc, null, 2) + '\n', 'utf-8');
+    cachedRoundtableAgyProjectId = newPid;
+    return newPid;
+  } catch {
+    return '';
+  }
+}
+
+function getRoundtableAgyProjectId() {
+  return cachedRoundtableAgyProjectId || ensureAntigravityRoundtableProject();
+}
+
+async function ensureCodexRoundtableProject() {
+  try {
+    mkdirSync(PROJECT_APP_DIR, { recursive: true });
+    const targetNorm = normPathKey(PROJECT_APP_DIR);
+    const stateDb = join(CODEX_DIR, 'state_5.sqlite');
+    if (existsSync(stateDb)) {
+      let db;
+      try {
+        db = new DatabaseSync(stateDb, { readOnly: true });
+        const rows = db
+          .prepare(
+            `SELECT p.id, p.name, pr.path
+             FROM projects p
+             LEFT JOIN project_roots pr ON p.id = pr.project_id`
+          )
+          .all();
+        for (const r of rows) {
+          if (
+            String(r?.name || '').trim() === ROUNDTABLE_DEDICATED_PROJECT_NAME ||
+            (r?.path && normPathKey(String(r.path)) === targetNorm)
+          ) {
+            return String(r.id || '');
+          }
+        }
+      } catch {
+      } finally {
+        try {
+          db?.close();
+        } catch {}
+      }
+    }
+
+    const codexExe = findCodexExe();
+    if (!codexExe) return '';
+
+    return await new Promise((resolve) => {
+      let finished = false;
+      const done = (val = '') => {
+        if (finished) return;
+        finished = true;
+        clearTimeout(timer);
+        try {
+          child.stdin.end();
+        } catch {}
+        try {
+          child.kill();
+        } catch {}
+        resolve(val);
+      };
+      const child = spawn(codexExe, ['app-server', '--stdio'], {
+        env: { ...process.env, CODEX_HOME: CODEX_DIR },
+        windowsHide: true,
+      });
+      const timer = setTimeout(() => done(''), 6000);
+      if (typeof timer.unref === 'function') timer.unref();
+
+      let buf = '';
+      child.on('error', () => done(''));
+      child.on('close', () => done(''));
+      child.stdout.setEncoding('utf-8');
+      child.stdout.on('data', (chunk) => {
+        buf += chunk;
+        let idx;
+        while ((idx = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, idx).trim();
+          buf = buf.slice(idx + 1);
+          if (!line) continue;
+          try {
+            const msg = JSON.parse(line);
+            if (msg.id === 1) {
+              child.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'initialized', params: {} }) + '\n');
+              child.stdin.write(
+                JSON.stringify({
+                  jsonrpc: '2.0',
+                  id: 2,
+                  method: 'project/create',
+                  params: {
+                    name: ROUNDTABLE_DEDICATED_PROJECT_NAME,
+                    roots: [{ path: PROJECT_APP_DIR }],
+                    idempotencyKey: 'ai-roundtable-dedicated-project-v1',
+                  },
+                }) + '\n'
+              );
+            } else if (msg.id === 2) {
+              const pid = msg?.result?.project?.id || msg?.result?.id || '';
+              done(String(pid));
+            }
+          } catch {}
+        }
+      });
+
+      child.stdin.write(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'initialize',
+          params: {
+            clientInfo: { name: 'ai-roundtable', title: 'AI Roundtable', version: '1.6.2' },
+            capabilities: { experimentalApi: true, requestAttestation: false },
+          },
+        }) + '\n'
+      );
+    });
+  } catch {
+    return '';
+  }
+}
+
 function loadMergedProjects() {
   const byNorm = new Map(); // normPath -> { name, cwd, agyProjectId, sources: Set }
 
@@ -149,6 +332,9 @@ function loadMergedProjects() {
     if (!cleanCwd || cleanCwd.toLowerCase().includes('.chatgpt-projects')) return;
     const key = normPathKey(cleanCwd);
     if (!key) return;
+    if (key === normPathKey(PROJECT_APP_DIR) || String(name || '').trim() === ROUNDTABLE_DEDICATED_PROJECT_NAME) {
+      return;
+    }
     if (!byNorm.has(key)) {
       byNorm.set(key, {
         name: (name || basename(cleanCwd) || cleanCwd).trim(),
@@ -266,6 +452,14 @@ function loadMergedProjects() {
 function resolveProjectHint(hint) {
   const q = String(hint || '').trim();
   if (!q) return { name: '', cwd: '', agyProjectId: '' };
+  const rtPid = getRoundtableAgyProjectId();
+  if (
+    q === ROUNDTABLE_DEDICATED_PROJECT_NAME ||
+    (rtPid && q === rtPid) ||
+    normPathKey(q) === normPathKey(PROJECT_APP_DIR)
+  ) {
+    return { name: ROUNDTABLE_DEDICATED_PROJECT_NAME, cwd: PROJECT_APP_DIR, agyProjectId: rtPid };
+  }
   const projects = loadMergedProjects();
   const ql = q.toLowerCase();
   const qNorm = normPathKey(q);
@@ -493,8 +687,9 @@ async function runAntigravityTurn({
     : [];
 
   let effCwd = '';
+  let targetAgyProjectId = '';
   if (multiProjects.length > 0) {
-    effProjectId = multiProjects.find((p) => p.agyProjectId)?.agyProjectId || '';
+    targetAgyProjectId = multiProjects.find((p) => p.agyProjectId)?.agyProjectId || '';
     effCwd = multiProjects[0]?.cwd || cwd || '';
     effProjName = multiProjects.map((p) => p.name || p.cwd).filter(Boolean).join(' + ');
   } else {
@@ -503,18 +698,25 @@ async function runAntigravityTurn({
     if (projectHint && !resolvedProj.agyProjectId) {
       return result('failed', `无法将指定项目关联到 Antigravity：${projectHint}。请使用已登记的准确项目名称或路径。`);
     }
-    effProjectId = resolvedProj.agyProjectId || '';
+    targetAgyProjectId = resolvedProj.agyProjectId || '';
     effCwd = cwd || resolvedProj.cwd || '';
     effProjName = resolvedProj.name || project || '';
   }
+  const dedicatedProjectId =
+    typeof getRoundtableAgyProjectId === 'function' ? String(getRoundtableAgyProjectId() || '').trim() : '';
+  effProjectId = dedicatedProjectId || '';
+
   const singleProjectHint = multiProjects.length === 0 ? (agyProjectId || project || cwd) : '';
   if (isFollowup) {
     let prevRow = getAgySummaryRow(cid);
     if (!prevRow) return result('failed', '无法读取已有 Antigravity 会话的状态，未发送续聊消息。');
-    if (singleProjectHint && String(prevRow.project_id || '') !== effProjectId) {
+    const prevProjectId = String(prevRow.project_id || '');
+    const matchesTarget = prevProjectId === targetAgyProjectId;
+    const matchesDedicated = Boolean(dedicatedProjectId && prevProjectId === dedicatedProjectId);
+    if (singleProjectHint && !matchesTarget && !matchesDedicated) {
       return result('failed', '指定项目与已有 Antigravity 会话的实际项目不一致，未发送续聊消息。');
     }
-    effProjectId = String(prevRow.project_id || '');
+    effProjectId = prevProjectId;
     if (!singleProjectHint && !multiProjects.length && effProjectId) {
       effProjName = resolveProjectHint(effProjectId).name || `项目 ID: ${effProjectId}`;
     }
@@ -557,14 +759,22 @@ async function runAntigravityTurn({
   }
   const activeLabel = spec.displayLabel || String(modelLabelHint || '').trim();
   const selfIdentity = activeLabel ? `Antigravity (${activeLabel})` : 'Antigravity';
+  const targetWorkspaces =
+    multiProjects.length > 0
+      ? multiProjects
+      : effCwd
+      ? [{ name: effProjName || '关联项目', cwd: effCwd }]
+      : [];
   const multiWsBanner =
-    multiProjects.length > 1
-      ? `\n[当前联合绑定多项目工作区（共 ${multiProjects.length} 个，你可直接跨目录只读查阅以下全部项目中的代码、文档、实验报告与 AGENTS.md）：\n${multiProjects
+    targetWorkspaces.length > 1
+      ? `\n[当前联合绑定多项目工作区（共 ${targetWorkspaces.length} 个；本会话统一归档于独立的「三方圆桌」项目下，请直接按以下真实路径跨目录只读查阅目标项目的代码、文档、实验报告与 AGENTS.md）：\n${targetWorkspaces
           .map((p, idx) => `  ${idx + 1}. ${p.name || '项目'}: \`${p.cwd || '未指定路径'}\``)
           .join('\n')}]`
+      : targetWorkspaces.length === 1
+      ? `\n[当前讨论关联的目标项目工作区（本会话统一归档于独立的「三方圆桌」项目下，请直接按以下真实路径只读查阅目标项目的代码、文档与 AGENTS.md）：\n  1. ${targetWorkspaces[0].name || '项目'}: \`${targetWorkspaces[0].cwd}\`]`
       : '';
   const cwdHint =
-    multiProjects.length > 1
+    targetWorkspaces.length > 1
       ? `（当前联合关联项目：${effProjName}）`
       : effCwd
       ? `（当前关联项目目录：\`${effCwd}\`）`
@@ -844,6 +1054,19 @@ function runChatgptTurn({
     }
     const tid = String(threadId || '').trim();
     const isResume = Boolean(tid);
+    const roundtableHomeDir =
+      typeof PROJECT_APP_DIR === 'string' && PROJECT_APP_DIR ? PROJECT_APP_DIR : '';
+    const isSameAsRoundtableHome = (d) =>
+      Boolean(
+        roundtableHomeDir &&
+          d &&
+          (typeof normPathKey === 'function'
+            ? normPathKey(d) === normPathKey(roundtableHomeDir)
+            : d === roundtableHomeDir)
+      );
+    const targetDirs = Array.from(
+      new Set([effCwd, ...extraCwds].filter((d) => d && existsSync(d) && !isSameAsRoundtableHome(d)))
+    );
 
     const args = ['exec'];
     if (isResume) {
@@ -869,19 +1092,31 @@ function runChatgptTurn({
         'mcp_servers.antigravity_projects.enabled=false'
       );
       if (effThinking) args.push('-c', `model_reasoning_effort="${effThinking}"`);
-      if (effCwd && existsSync(effCwd)) args.push('-C', effCwd);
-      for (const extraDir of extraCwds) {
-        args.push('--add-dir', extraDir);
+      if (roundtableHomeDir && existsSync(roundtableHomeDir)) {
+        args.push('-C', roundtableHomeDir);
+      } else if (effCwd && existsSync(effCwd)) {
+        args.push('-C', effCwd);
+      }
+      for (const targetDir of targetDirs) {
+        args.push('--add-dir', targetDir);
       }
       if (model) args.push('-m', model);
       args.push('-');
     }
 
+    const targetWsList =
+      multiProjects.length > 0
+        ? multiProjects
+        : effCwd
+        ? [{ name: effProjName || '关联项目', cwd: effCwd }]
+        : [];
     const multiWsNote =
-      multiProjects.length > 1
-        ? `\n\n[当前联合绑定多项目工作区（共 ${multiProjects.length} 个，你可直接跨目录只读查阅以下全部项目中的代码、报告与 AGENTS.md）：\n${multiProjects
+      targetWsList.length > 1
+        ? `\n\n[当前联合绑定多项目工作区（共 ${targetWsList.length} 个；本会话统一归档于独立的「三方圆桌」项目下，你可直接跨目录只读查阅以下全部项目中的代码、报告与 AGENTS.md）：\n${targetWsList
             .map((p, idx) => `  ${idx + 1}. ${p.name || '项目'}: \`${p.cwd || '未指定路径'}\``)
             .join('\n')}]`
+        : targetWsList.length === 1
+        ? `\n\n[当前讨论关联的目标项目工作区（本会话统一归档于独立的「三方圆桌」项目下，你可直接按以下路径只读查阅目标项目中的代码、报告与 AGENTS.md）：\n  1. ${targetWsList[0].name || '项目'}: \`${targetWsList[0].cwd}\`]`
         : '';
     const footerNote =
       `${multiWsNote}\n\n[环境说明：以上为三方共享对话的最新消息记录（参与者：用户、Antigravity 侧模型、你=ChatGPT）。请只以 ChatGPT 身份完成你当前这一轮发言（切勿代写用户或对方模型的发言），严格遵循用户的实际指令与规则，不套用任何预设模板，且勿调用 antigravity_discuss 工具。]`;
@@ -902,7 +1137,12 @@ function runChatgptTurn({
     let turnCompleted = false;
     let onAbort = null;
 
-    const spawnCwd = effCwd && existsSync(effCwd) ? effCwd : PROJECT_APP_DIR;
+    const spawnCwd =
+      roundtableHomeDir && existsSync(roundtableHomeDir)
+        ? roundtableHomeDir
+        : effCwd && existsSync(effCwd)
+        ? effCwd
+        : undefined;
     const child = spawn(codexExe, args, {
       cwd: existsSync(spawnCwd) ? spawnCwd : undefined,
       env,
@@ -2114,7 +2354,9 @@ const API_ROUTES = {
     const gptCat = loadChatgptModelCatalog();
     return {
       ok: true,
-      version: '1.6.1',
+      version: '1.6.2',
+      dedicatedProjectName: ROUNDTABLE_DEDICATED_PROJECT_NAME,
+      roundtableAgyProjectId: getRoundtableAgyProjectId(),
       convergenceMaxRounds: CONVERGENCE_MAX_ROUNDS,
       antigravityReady: IS_SIDECAR_ENV,
       chatgptReady: Boolean(findCodexExe()),
@@ -2213,7 +2455,7 @@ const API_ROUTES = {
   'GET /api/gemini-web/ping': async () => ({
     ok: true,
     service: 'ai-roundtable',
-    version: '1.6.1',
+    version: '1.6.2',
   }),
 
   'POST /api/rooms/recover': async (data) => {
@@ -2849,6 +3091,8 @@ function startStandaloneServer() {
     });
 
   return (async () => {
+    ensureAntigravityRoundtableProject();
+    ensureCodexRoundtableProject().catch(() => {});
     await tryYieldExistingFallback();
     for (let p = 18765; p <= 18775; p++) {
       try {
